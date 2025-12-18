@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RL Hurdle Pathfinder</title>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #121212;
+            color: #e0e0e0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        h1 {
+            color: #bb86fc;
+            margin-bottom: 10px;
+        }
+
+        .container {
+            display: flex;
+            gap: 20px;
+            align-items: flex-start;
+        }
+
+        canvas {
+            border: 2px solid #333;
+            background-color: #1e1e1e;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            border-radius: 8px;
+        }
+
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            background: #1e1e1e;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            min-width: 200px;
+        }
+
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            background-color: #bb86fc;
+            color: #000;
+            font-weight: bold;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+
+        button:hover {
+            opacity: 0.9;
+        }
+
+        button:disabled {
+            background-color: #555;
+            cursor: not-allowed;
+        }
+
+        .stat-box {
+            background: #2c2c2c;
+            padding: 10px;
+            border-radius: 4px;
+        }
+
+        .stat-label {
+            font-size: 0.8rem;
+            color: #aaa;
+        }
+
+        .stat-value {
+            font-size: 1.2rem;
+            font-weight: bold;
+            color: #fff;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>RL Hurdle Pathfinder</h1>
+
+    <div class="container">
+        <canvas id="gridCanvas" width="500" height="500"></canvas>
+
+        <div class="controls">
+            <div class="stat-box">
+                <div class="stat-label">Episode</div>
+                <div class="stat-value" id="episodeCount">0</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Epsilon (Exploration)</div>
+                <div class="stat-value" id="epsilonValue">1.00</div>
+            </div>
+            <div class="stat-box">
+                <div class="stat-label">Last Reward</div>
+                <div class="stat-value" id="lastReward">0</div>
+            </div>
+
+            <button id="trainBtn">Start Training</button>
+            <button id="resetBtn">Reset Map</button>
+            <button id="bestPathBtn">Show Best Path</button>
+            <button id="policyBtn">Show All Paths (Policy)</button>
+
+            <div style="font-size: 0.8rem; color: #888; margin-top: 10px;">
+                Legend:<br>
+                <span style="color: #4caf50">■</span> Start<br>
+                <span style="color: #ffeb3b">■</span> Goal<br>
+                <span style="color: #cf6679">■</span> Hurdle<br>
+                <span style="color: #03dac6">●</span> Agent<br>
+                <span style="color: #2196f3">▬</span> Best Path<br>
+                <span style="color: #aaa">↑</span> Policy (Direction)
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Configuration ---
+        const GRID_SIZE = 10;
+        const CANVAS_SIZE = 500;
+        const CELL_SIZE = CANVAS_SIZE / GRID_SIZE;
+        const OBSTACLE_COUNT = 20;
+
+        // --- Environment ---
+        class GridWorld {
+            constructor(size, obstacleCount) {
+                this.size = size;
+                this.obstacleCount = obstacleCount;
+                this.startPos = { x: 0, y: 0 };
+                this.goalPos = { x: size - 1, y: size - 1 };
+                this.obstacles = [];
+                this.agentPos = { ...this.startPos };
+                this.generateObstacles();
+            }
+
+            generateObstacles() {
+                this.obstacles = [];
+                while (this.obstacles.length < this.obstacleCount) {
+                    const x = Math.floor(Math.random() * this.size);
+                    const y = Math.floor(Math.random() * this.size);
+
+                    // Check valid position
+                    const isStart = x === this.startPos.x && y === this.startPos.y;
+                    const isGoal = x === this.goalPos.x && y === this.goalPos.y;
+                    const isDuplicate = this.obstacles.some(o => o.x === x && o.y === y);
+
+                    if (!isStart && !isGoal && !isDuplicate) {
+                        this.obstacles.push({ x, y });
+                    }
+                }
+            }
+
+            reset() {
+                this.agentPos = { ...this.startPos };
+                return this.agentPos;
+            }
+
+            step(action) {
+                // Actions: 0: Up, 1: Down, 2: Left, 3: Right
+                let { x, y } = this.agentPos;
+
+                if (action === 0) x = Math.max(0, x - 1);
+                else if (action === 1) x = Math.min(this.size - 1, x + 1);
+                else if (action === 2) y = Math.max(0, y - 1);
+                else if (action === 3) y = Math.min(this.size - 1, y + 1);
+
+                let nextPos = { x, y };
+                let reward = -1;
+                let done = false;
+
+                // Check collisions
+                const hitObstacle = this.obstacles.some(o => o.x === nextPos.x && o.y === nextPos.y);
+                const hitGoal = nextPos.x === this.goalPos.x && nextPos.y === this.goalPos.y;
+
+                if (hitGoal) {
+                    reward = 100;
+                    done = true;
+                } else if (hitObstacle) {
+                    reward = -10;
+                    nextPos = this.agentPos;
+                }
+
+                this.agentPos = nextPos;
+                return { nextState: nextPos, reward, done };
+            }
+        }
+
+        // --- Agent ---
+        class QLearningAgent {
+            constructor(size, actionSize) {
+                this.size = size;
+                this.actionSize = actionSize; // 4
+                this.alpha = 0.1;
+                this.gamma = 0.99;
+                this.epsilon = 1.0;
+                this.epsilonDecay = 0.995;
+                this.epsilonMin = 0.01;
+
+                // Initialize Q-Table: 3D array [x][y][action]
+                this.qTable = [];
+                for (let i = 0; i < size; i++) {
+                    this.qTable[i] = [];
+                    for (let j = 0; j < size; j++) {
+                        this.qTable[i][j] = new Array(actionSize).fill(0);
+                    }
+                }
+            }
+
+            chooseAction(state) {
+                if (Math.random() < this.epsilon) {
+                    return Math.floor(Math.random() * this.actionSize);
+                } else {
+                    return this.getBestAction(state);
+                }
+            }
+
+            getBestAction(state) {
+                const actions = this.qTable[state.x][state.y];
+                let maxVal = -Infinity;
+                let bestAction = 0;
+                for (let i = 0; i < actions.length; i++) {
+                    if (actions[i] > maxVal) {
+                        maxVal = actions[i];
+                        bestAction = i;
+                    }
+                }
+                return bestAction;
+            }
+
+            learn(state, action, reward, nextState) {
+                const oldVal = this.qTable[state.x][state.y][action];
+                const nextActions = this.qTable[nextState.x][nextState.y];
+                const nextMax = Math.max(...nextActions);
+
+                const newVal = oldVal + this.alpha * (reward + this.gamma * nextMax - oldVal);
+                this.qTable[state.x][state.y][action] = newVal;
+            }
+
+            decayEpsilon() {
+                this.epsilon = Math.max(this.epsilonMin, this.epsilon * this.epsilonDecay);
+            }
+        }
+
+        // --- Visualization & Loop ---
+        const canvas = document.getElementById('gridCanvas');
+        const ctx = canvas.getContext('2d');
+        const env = new GridWorld(GRID_SIZE, OBSTACLE_COUNT);
+        let agent = new QLearningAgent(GRID_SIZE, 4);
+
+        let isTraining = false;
+        let episode = 0;
+
+        function draw(bestPath = [], showPolicy = false) {
+            // Background
+            ctx.fillStyle = "#1e1e1e"; // Dark background
+            ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+
+            // Grid lines
+            ctx.strokeStyle = "#333";
+            ctx.lineWidth = 1;
+            for (let i = 0; i <= GRID_SIZE; i++) {
+                ctx.beginPath();
+                ctx.moveTo(i * CELL_SIZE, 0);
+                ctx.lineTo(i * CELL_SIZE, CANVAS_SIZE);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(0, i * CELL_SIZE);
+                ctx.lineTo(CANVAS_SIZE, i * CELL_SIZE);
+                ctx.stroke();
+            }
+
+            // Draw Obstacles (Hurdles)
+            ctx.fillStyle = "#cf6679"; // Red-ish
+            for (const obs of env.obstacles) {
+                const cx = obs.y * CELL_SIZE;
+                const cy = obs.x * CELL_SIZE;
+                ctx.fillRect(cx + 2, cy + 2, CELL_SIZE - 4, CELL_SIZE - 4);
+            }
+
+            // Show Policy Arrows
+            if (showPolicy) {
+                ctx.fillStyle = "#aaa";
+                ctx.strokeStyle = "#aaa";
+                ctx.lineWidth = 2;
+
+                for (let row = 0; row < GRID_SIZE; row++) {
+                    for (let col = 0; col < GRID_SIZE; col++) {
+                        // Skip collision with obstacles/goal/start if purely decorating
+                        const isObs = env.obstacles.some(o => o.x === row && o.y === col);
+                        const isGoal = row === env.goalPos.x && col === env.goalPos.y;
+
+                        if (!isObs && !isGoal) {
+                            const action = agent.getBestAction({ x: row, y: col });
+
+                            // Center of cell
+                            const cx = col * CELL_SIZE + CELL_SIZE / 2;
+                            const cy = row * CELL_SIZE + CELL_SIZE / 2;
+                            const offset = CELL_SIZE / 4;
+
+                            ctx.beginPath();
+                            if (action === 0) { // Up
+                                ctx.moveTo(cx, cy + offset);
+                                ctx.lineTo(cx, cy - offset);
+                                ctx.lineTo(cx - 5, cy - offset + 5);
+                                ctx.moveTo(cx, cy - offset);
+                                ctx.lineTo(cx + 5, cy - offset + 5);
+                            } else if (action === 1) { // Down
+                                ctx.moveTo(cx, cy - offset);
+                                ctx.lineTo(cx, cy + offset);
+                                ctx.lineTo(cx - 5, cy + offset - 5);
+                                ctx.moveTo(cx, cy + offset);
+                                ctx.lineTo(cx + 5, cy + offset - 5);
+                            } else if (action === 2) { // Left
+                                ctx.moveTo(cx + offset, cy);
+                                ctx.lineTo(cx - offset, cy);
+                                ctx.lineTo(cx - offset + 5, cy - 5);
+                                ctx.moveTo(cx - offset, cy);
+                                ctx.lineTo(cx - offset + 5, cy + 5);
+                            } else if (action === 3) { // Right
+                                ctx.moveTo(cx - offset, cy);
+                                ctx.lineTo(cx + offset, cy);
+                                ctx.lineTo(cx + offset - 5, cy - 5);
+                                ctx.moveTo(cx + offset, cy);
+                                ctx.lineTo(cx + offset - 5, cy + 5);
+                            }
+                            ctx.stroke();
+                        }
+                    }
+                }
+            }
+
+            // Draw Best Path Overlay
+            if (bestPath.length > 0) {
+                ctx.strokeStyle = "#2196f3"; // Blue
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                // Move to start center
+                const sx = env.startPos.y * CELL_SIZE + CELL_SIZE / 2;
+                const sy = env.startPos.x * CELL_SIZE + CELL_SIZE / 2;
+                ctx.moveTo(sx, sy);
+
+                for (const pos of bestPath) {
+                    const px = pos.y * CELL_SIZE + CELL_SIZE / 2;
+                    const py = pos.x * CELL_SIZE + CELL_SIZE / 2;
+                    ctx.lineTo(px, py);
+                }
+                ctx.stroke();
+            }
+
+            // Draw Start
+            ctx.fillStyle = "#4caf50"; // Green
+            const sx = env.startPos.y * CELL_SIZE;
+            const sy = env.startPos.x * CELL_SIZE;
+            ctx.fillRect(sx + 2, sy + 2, CELL_SIZE - 4, CELL_SIZE - 4);
+
+            // Draw Goal
+            ctx.fillStyle = "#ffeb3b"; // Yellow
+            const gx = env.goalPos.y * CELL_SIZE;
+            const gy = env.goalPos.x * CELL_SIZE;
+            ctx.fillRect(gx + 2, gy + 2, CELL_SIZE - 4, CELL_SIZE - 4);
+
+            // Draw Agent
+            ctx.fillStyle = "#03dac6"; // Teal
+            const ax = env.agentPos.y * CELL_SIZE + CELL_SIZE / 2;
+            const ay = env.agentPos.x * CELL_SIZE + CELL_SIZE / 2;
+            ctx.beginPath();
+            ctx.arc(ax, ay, CELL_SIZE / 3, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        async function trainLoop() {
+            if (!isTraining) return;
+
+            let state = env.reset();
+            let totalReward = 0;
+            let done = false;
+            let steps = 0;
+            const maxSteps = 100;
+
+            // Run one episode
+            while (!done && steps < maxSteps) {
+                const action = agent.chooseAction(state);
+                const { nextState, reward, done: isDone } = env.step(action);
+
+                agent.learn(state, action, reward, nextState);
+
+                state = nextState;
+                totalReward += reward;
+                done = isDone;
+                steps++;
+
+                draw();
+            }
+
+            agent.decayEpsilon();
+            episode++;
+
+            // Update UI
+            document.getElementById('episodeCount').innerText = episode;
+            document.getElementById('epsilonValue').innerText = agent.epsilon.toFixed(3);
+            document.getElementById('lastReward').innerText = totalReward;
+
+            if (isTraining) {
+                requestAnimationFrame(trainLoop);
+            }
+        }
+
+        document.getElementById('trainBtn').addEventListener('click', () => {
+            if (isTraining) {
+                isTraining = false;
+                document.getElementById('trainBtn').innerText = "Resume Training";
+            } else {
+                isTraining = true;
+                document.getElementById('trainBtn').innerText = "Pause Training";
+                trainLoop();
+            }
+        });
+
+        document.getElementById('resetBtn').addEventListener('click', () => {
+            isTraining = false;
+            document.getElementById('trainBtn').innerText = "Start Training";
+            env.generateObstacles();
+            agent = new QLearningAgent(GRID_SIZE, 4);
+            episode = 0;
+            document.getElementById('episodeCount').innerText = 0;
+            document.getElementById('epsilonValue').innerText = "1.00";
+            document.getElementById('lastReward').innerText = 0;
+            draw();
+        });
+
+        document.getElementById('bestPathBtn').addEventListener('click', () => {
+            // Trace best path
+            isTraining = false;
+            document.getElementById('trainBtn').innerText = "Resume Training";
+
+            let state = env.reset(); // Don't reset map, just agent
+            let path = [];
+            let done = false;
+            let steps = 0;
+            const maxSteps = 100;
+
+            while (!done && steps < maxSteps) {
+                const action = agent.getBestAction(state);
+                const { nextState, reward, done: isDone } = env.step(action);
+                path.push(nextState);
+                state = nextState;
+                done = isDone;
+                steps++;
+            }
+
+            draw(path, false);
+        });
+
+        document.getElementById('policyBtn').addEventListener('click', () => {
+            isTraining = false;
+            document.getElementById('trainBtn').innerText = "Resume Training";
+            draw([], true); // Show policy arrows
+        });
+
+        // Interactive Path Explorer
+        let hoverPath = [];
+
+        canvas.addEventListener('mousemove', (e) => {
+            if (isTraining) return; // Don't distract during training
+
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            const col = Math.floor(x / CELL_SIZE);
+            const row = Math.floor(y / CELL_SIZE);
+
+            // Check bounds
+            if (col >= 0 && col < GRID_SIZE && row >= 0 && row < GRID_SIZE) {
+                // Trace path from this cell
+                const startCell = { x: row, y: col };
+
+                // Don't trace from obstacles
+                const isObs = env.obstacles.some(o => o.x === startCell.x && o.y === startCell.y);
+                if (isObs) {
+                    hoverPath = [];
+                    draw([], true); // Keep policy on if it was on? simplified: just redraw base.
+                    // Actually we need to know if policy was on.
+                    // Let's simplifies: just draw base + hover path.
+                    // If user wants policy they click policy btn. 
+                    // Hover overrides for clarity.
+                    draw();
+                    return;
+                }
+
+                let state = { ...startCell };
+                let path = [state];
+                let done = false;
+                let steps = 0;
+                const maxSteps = 100;
+
+                while (!done && steps < maxSteps) {
+                    const action = agent.getBestAction(state);
+                    const { nextState, reward, done: isDone } = env.step_simulate(state, action);
+                    // Need a simulate step that doesn't move actual agent
+                    path.push(nextState);
+                    state = nextState;
+                    done = isDone;
+                    steps++;
+
+                    // Stop if we loop (simple check)
+                    if (steps > 1 && path.some((p, i) => i < path.length - 1 && p.x === state.x && p.y === state.y)) {
+                        break;
+                    }
+                }
+
+                hoverPath = path;
+                draw(hoverPath);
+            }
+        });
+
+        canvas.addEventListener('mouseleave', () => {
+            if (isTraining) return;
+            draw(); // Clear hover
+        });
+
+        // Helper to simulate step without moving real agent
+        GridWorld.prototype.step_simulate = function (state, action) {
+            let { x, y } = state;
+            if (action === 0) x = Math.max(0, x - 1);
+            else if (action === 1) x = Math.min(this.size - 1, x + 1);
+            else if (action === 2) y = Math.max(0, y - 1);
+            else if (action === 3) y = Math.min(this.size - 1, y + 1);
+
+            let nextPos = { x, y };
+            let reward = -1;
+            let done = false;
+
+            const hitObstacle = this.obstacles.some(o => o.x === nextPos.x && o.y === nextPos.y);
+            const hitGoal = nextPos.x === this.goalPos.x && nextPos.y === this.goalPos.y;
+
+            if (hitGoal) {
+                reward = 100;
+                done = true;
+            } else if (hitObstacle) {
+                reward = -10;
+                nextPos = state;
+            }
+            return { nextState: nextPos, reward, done };
+        };
+
+        // Initial Draw
+        draw();
+
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.DS_Store
+q_table.pkl
+result.png
